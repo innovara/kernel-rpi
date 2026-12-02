@@ -9,6 +9,10 @@ on:
         description: 'Force build even if no new stable version'
         type: boolean
         default: false
+      resync:
+        description: 'Resync RPi patch to the current rpi-6.18.y tip (same stable version, bumps the release)'
+        type: boolean
+        default: false
       target:
         description: 'Copr build target'
         type: choice
@@ -67,14 +71,20 @@ jobs:
         id: check
         run: |
           SPEC_SUBLEVEL=$(grep '^%define stable_update' kernel.spec | awk '{print $3}')
+          SPEC_HASH=$(grep '^%global rpi_gitshort' kernel.spec | awk '{print $3}')
+          SPEC_BASERELEASE=$(grep '^%global baserelease' kernel.spec | awk '{print $3}')
           TREE_VERSION="${{ steps.versions.outputs.kernel_version }}"
+          TREE_HASH="${{ steps.versions.outputs.rpi_git_short }}"
 
+          # spec_update: regenerate the RPi patch and update the spec before building.
+          # release: baserelease to write when spec_update is true.
           if [ "${{ github.event.inputs.target }}" = "stable" ]; then
             # Promotion: build the spec exactly as committed by the testing run,
             # regardless of any newer upstream version that appeared since.
             echo "Stable promotion. Building spec as committed (SUBLEVEL=${SPEC_SUBLEVEL})."
             echo "skip=false" >> $GITHUB_OUTPUT
             echo "version_changed=false" >> $GITHUB_OUTPUT
+            echo "spec_update=false" >> $GITHUB_OUTPUT
             echo "kernel_version=${{ steps.versions.outputs.rpi_version }}.${{ steps.versions.outputs.rpi_patchlevel }}.${SPEC_SUBLEVEL}" >> $GITHUB_OUTPUT
             exit 0
           fi
@@ -85,18 +95,36 @@ jobs:
             echo "New stable version detected: $SPEC_SUBLEVEL -> ${{ steps.versions.outputs.rpi_sublevel }}. Proceeding."
             echo "skip=false" >> $GITHUB_OUTPUT
             echo "version_changed=true" >> $GITHUB_OUTPUT
+            echo "spec_update=true" >> $GITHUB_OUTPUT
+            echo "release=1" >> $GITHUB_OUTPUT
+          elif [ "${{ github.event.inputs.resync }}" = "true" ] && [ "$SPEC_HASH" != "$TREE_HASH" ]; then
+            RELEASE=$((SPEC_BASERELEASE + 1))
+            echo "Resync requested: RPi tree moved ${SPEC_HASH} -> ${TREE_HASH} at SUBLEVEL=${SPEC_SUBLEVEL}. Building ${TREE_VERSION}-${RELEASE}."
+            echo "skip=false" >> $GITHUB_OUTPUT
+            echo "version_changed=false" >> $GITHUB_OUTPUT
+            echo "spec_update=true" >> $GITHUB_OUTPUT
+            echo "release=${RELEASE}" >> $GITHUB_OUTPUT
           elif [ "${{ github.event.inputs.force_build }}" = "true" ]; then
+            if [ "${{ github.event.inputs.resync }}" = "true" ]; then
+              echo "Resync requested, but the spec is already at RPi revision ${TREE_HASH}."
+            fi
             echo "Force build requested. Proceeding without spec update."
             echo "skip=false" >> $GITHUB_OUTPUT
             echo "version_changed=false" >> $GITHUB_OUTPUT
+            echo "spec_update=false" >> $GITHUB_OUTPUT
           else
-            echo "No new stable version (SUBLEVEL=${SPEC_SUBLEVEL}). Skipping."
+            if [ "${{ github.event.inputs.resync }}" = "true" ]; then
+              echo "Resync requested, but the spec is already at RPi revision ${TREE_HASH}. Skipping."
+            else
+              echo "No new stable version (SUBLEVEL=${SPEC_SUBLEVEL}). Skipping."
+            fi
             echo "skip=true" >> $GITHUB_OUTPUT
             echo "version_changed=false" >> $GITHUB_OUTPUT
+            echo "spec_update=false" >> $GITHUB_OUTPUT
           fi
 
       - name: Fetch mainline stable tag
-        if: steps.check.outputs.version_changed == 'true'
+        if: steps.check.outputs.spec_update == 'true'
         run: |
           cd linux
           git remote add mainline \
@@ -106,14 +134,14 @@ jobs:
             --no-tags
 
       - name: Generate RPi patch
-        if: steps.check.outputs.version_changed == 'true'
+        if: steps.check.outputs.spec_update == 'true'
         run: |
           cd linux
           git diff v${{ steps.versions.outputs.kernel_version }} HEAD \
             | xz -9 > ../${{ steps.versions.outputs.patch_file }}
 
       - name: Update spec file
-        if: steps.check.outputs.version_changed == 'true'
+        if: steps.check.outputs.spec_update == 'true'
         run: |
           OLD_HASH=$(grep '%global rpi_gitshort' kernel.spec | awk '{print $3}')
           OLD_SUBLEVEL=$(grep '^%define stable_update' kernel.spec | awk '{print $3}')
@@ -121,17 +149,21 @@ jobs:
 
           sed -i "s/%global rpi_gitshort ${OLD_HASH}/%global rpi_gitshort ${{ steps.versions.outputs.rpi_git_short }}/" kernel.spec
           sed -i "s/%define stable_update ${OLD_SUBLEVEL}/%define stable_update ${{ steps.versions.outputs.rpi_sublevel }}/" kernel.spec
-          sed -i "s/%global baserelease ${OLD_BASERELEASE}/%global baserelease 1/" kernel.spec
+          sed -i "s/%global baserelease ${OLD_BASERELEASE}/%global baserelease ${{ steps.check.outputs.release }}/" kernel.spec
 
       - name: Update spec changelog
-        if: steps.check.outputs.version_changed == 'true'
+        if: steps.check.outputs.spec_update == 'true'
         run: |
           CHANGELOG_DATE=$(date "+%a %b %-d %Y")
-          CHANGELOG_ENTRY="* ${CHANGELOG_DATE} ${{ vars.CHANGELOG_NAME }} <${{ vars.CHANGELOG_EMAIL }}> - ${{ steps.versions.outputs.kernel_version }}-1.rpi\n- Update to stable kernel patch v${{ steps.versions.outputs.kernel_version }}\n- Sync RPi patch to git revision: ${{ steps.versions.outputs.rpi_git_full }}\n"
+          CHANGELOG_ENTRY="* ${CHANGELOG_DATE} ${{ vars.CHANGELOG_NAME }} <${{ vars.CHANGELOG_EMAIL }}> - ${{ steps.versions.outputs.kernel_version }}-${{ steps.check.outputs.release }}.rpi\n"
+          if [ "${{ steps.check.outputs.version_changed }}" = "true" ]; then
+            CHANGELOG_ENTRY="${CHANGELOG_ENTRY}- Update to stable kernel patch v${{ steps.versions.outputs.kernel_version }}\n"
+          fi
+          CHANGELOG_ENTRY="${CHANGELOG_ENTRY}- Sync RPi patch to git revision: ${{ steps.versions.outputs.rpi_git_full }}\n"
           sed -i "/%changelog/a ${CHANGELOG_ENTRY}" kernel.spec
 
       - name: Commit and push changes
-        if: steps.check.outputs.version_changed == 'true'
+        if: steps.check.outputs.spec_update == 'true'
         run: |
           git config user.name "github-actions"
           git config user.email "github-actions@github.com"
@@ -142,7 +174,12 @@ jobs:
           fi
           git add kernel.spec ${{ steps.versions.outputs.patch_file }}
 
-          git commit -m "Update to stable kernel patch v${{ steps.versions.outputs.kernel_version }}" \
+          if [ "${{ steps.check.outputs.version_changed }}" = "true" ]; then
+            SUBJECT="Update to stable kernel patch v${{ steps.versions.outputs.kernel_version }}"
+          else
+            SUBJECT="Resync RPi patch for v${{ steps.versions.outputs.kernel_version }}-${{ steps.check.outputs.release }}"
+          fi
+          git commit -m "$SUBJECT" \
             -m "Sync RPi patch to git revision: ${{ steps.versions.outputs.rpi_git_full }}" \
             -m "Signed-off-by: ${{ vars.CHANGELOG_NAME }} <${{ vars.CHANGELOG_EMAIL }}>"
           git push
