@@ -71,10 +71,10 @@
 # For non-released -rc kernels, this will be appended after the rcX and
 # gitX tags, so a 3 here would become part of release "0.rcX.gitX.3"
 #
-%global baserelease 1
+%global baserelease 2
 
 # RaspberryPi foundation git snapshot (short)
-%global rpi_gitshort 42fc13689
+%global rpi_gitshort 342dfe848
 
 %global build_release %{baserelease}
 
@@ -1693,6 +1693,10 @@ fi
 
 
 %changelog
+* Wed Dec 2 2026 Manuel Fombuena <mfombuena@innovara.tech> - 6.18.66-2.rpi
+- Sync RPi patch to git revision: 342dfe848204308884c7e61229ed0a0705affb43
+  (fixes rtw8852au build after the 6.18.66 rtw89_usb_probe() change)
+
 * Wed Dec 2 2026 Manuel Fombuena <mfombuena@innovara.tech> - 6.18.66-1.rpi
 - Update to stable kernel patch v6.18.66
 - Sync RPi patch to git revision: 42fc13689fab3dfda971fa9fb8121c76c91b7634
