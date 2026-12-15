@@ -74,7 +74,7 @@
 %global baserelease 1
 
 # RaspberryPi foundation git snapshot (short)
-%global rpi_gitshort f8b816689
+%global rpi_gitshort 18d057d3b
 
 %global build_release %{baserelease}
 
@@ -124,7 +124,7 @@
 %if 0%{?released_kernel}
 
 # Do we have a -stable update to apply?
-%define stable_update 67
+%define stable_update 68
 
 # Set rpm version accordingly
 %if 0%{?stable_update}
@@ -1693,6 +1693,10 @@ fi
 
 
 %changelog
+* Tue Dec 15 2026 Manuel Fombuena <mfombuena@innovara.tech> - 6.18.68-1.rpi
+- Update to stable kernel patch v6.18.68
+- Sync RPi patch to git revision: 18d057d3b1e6acb317a46c2500ed17eae2edb478
+
 * Tue Dec 8 2026 Manuel Fombuena <mfombuena@innovara.tech> - 6.18.67-1.rpi
 - Update to stable kernel patch v6.18.67
 - Sync RPi patch to git revision: f8b8166895782b81d2e3fb5cc08ee0320298bd98
